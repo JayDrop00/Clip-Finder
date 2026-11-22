@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ClipFinder Offline",
+  "version": "0.1.0",
+  "identifier": "local.clipfinder.offline",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "title": "ClipFinder Offline", "width": 1180, "height": 800, "minWidth": 860, "minHeight": 620 }],
+    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:1420; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data:;" }
+  },
+  "bundle": { "active": true, "targets": ["nsis", "msi"] }
+}
