@@ -2,7 +2,9 @@
   "name": "clipfinder-offline",
   "private": true,
   "scripts": {
-    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1",
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-web.ps1",
+    "dev:tauri": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1",
+    "setup:ffmpeg": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-ffmpeg.ps1",
     "test": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1",
     "lint": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/lint.ps1",
     "typecheck": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/typecheck.ps1"

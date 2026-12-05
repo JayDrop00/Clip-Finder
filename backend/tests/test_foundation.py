@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import queue
 import os
+import queue
 import subprocess
 import sys
 import time

@@ -1,124 +1,347 @@
-import { useEffect, useState } from "react";
-import { api, listenToEvents, type Job } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import {
+  api,
+  listenToEvents,
+  type Campaign,
+  type Job,
+  type ModelInfo,
+  type ProviderStatus,
+  type StorageStatus,
+  type ToolchainStatus,
+} from "./api";
+import { ModelsIcon, QueueIcon, StudioIcon } from "./components/Icons";
+import { ModelsDiskView } from "./components/ModelsDiskView";
+import { QueueView } from "./components/QueueView";
+import { StudioView } from "./components/StudioView";
 import { useStore } from "./store";
 
-type Screen = "Library" | "Queue" | "Settings";
-const navItems: { name: Screen; icon: string }[] = [
-  { name: "Library", icon: "▤" }, { name: "Queue", icon: "◷" }, { name: "Settings", icon: "⚙" },
-];
+type Screen = "studio" | "queue" | "models";
+
+function formatSize(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.max(0, Math.round(bytes / 1024 ** 2))} MB`;
+}
 
 export default function App() {
-  const [screen, setScreen] = useState<Screen>("Library");
+  const [screen, setScreen] = useState<Screen>("studio");
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
+  const [storage, setStorage] = useState<StorageStatus | null>(null);
+  const [toolchain, setToolchain] = useState<ToolchainStatus | null>(null);
+  const [providers, setProviders] = useState<ProviderStatus[]>([]);
+  const [modelsByProvider, setModelsByProvider] = useState<Record<string, ModelInfo[]>>({});
+  const [cookiesBrowser, setCookiesBrowser] = useState("none");
+
   const jobs = useStore((state) => state.jobs);
+  const campaigns = useStore((state) => state.campaigns);
+  const clips = useStore((state) => state.clips);
+  const selectedClipId = useStore((state) => state.selectedClipId);
   const setJobs = useStore((state) => state.setJobs);
   const updateJob = useStore((state) => state.updateJob);
+  const removeJob = useStore((state) => state.removeJob);
+  const setCampaigns = useStore((state) => state.setCampaigns);
+  const upsertCampaign = useStore((state) => state.upsertCampaign);
+  const setClips = useStore((state) => state.setClips);
+  const upsertClip = useStore((state) => state.upsertClip);
+  const setSelectedClipId = useStore((state) => state.setSelectedClipId);
+
+  const loadWorkspaceData = useCallback(async () => {
+    const [nextJobs, nextCampaigns, nextStorage, nextToolchain, nextProviders, settings] =
+      await Promise.all([
+        api<Job[]>("/jobs"),
+        api<Campaign[]>("/campaigns"),
+        api<StorageStatus>("/storage"),
+        api<ToolchainStatus>("/system/toolchain"),
+        api<ProviderStatus[]>("/providers"),
+        api<Record<string, string>>("/settings"),
+      ]);
+    setJobs(nextJobs);
+    setCampaigns(nextCampaigns);
+    const allClips = nextCampaigns.flatMap((c) => c.clips ?? []);
+    setClips(allClips);
+    setStorage(nextStorage);
+    setToolchain(nextToolchain);
+    setProviders(nextProviders);
+    if (settings.cookies_browser) setCookiesBrowser(settings.cookies_browser);
+
+    const modelEntries = await Promise.all(
+      nextProviders.map(async (p) => {
+        try {
+          const list = await api<ModelInfo[]>(`/providers/${p.provider}/models`);
+          return [p.provider, list] as const;
+        } catch {
+          return [p.provider, [] as ModelInfo[]] as const;
+        }
+      }),
+    );
+    setModelsByProvider(Object.fromEntries(modelEntries));
+  }, [setCampaigns, setClips, setJobs]);
 
   useEffect(() => {
     let stop: (() => void) | undefined;
     let disposed = false;
     let wasConnected = false;
+
     const poll = async () => {
       try {
         await api<{ status: string }>("/health");
         if (disposed) return;
         setConnected(true);
-        setError("");
-        if (!wasConnected) setJobs(await api<Job[]>("/jobs"));
+        if (!wasConnected) {
+          await loadWorkspaceData();
+        }
         wasConnected = true;
       } catch {
         wasConnected = false;
         if (!disposed) setConnected(false);
       }
     };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 1200);
-    void listenToEvents((job) => { updateJob(job); setConnected(true); }).then((unsubscribe) => { stop = unsubscribe; });
-    return () => { disposed = true; window.clearInterval(timer); stop?.(); };
-  }, [setJobs, updateJob]);
 
-  async function startDemo() {
-    setError("");
+    void poll();
+    const timer = window.setInterval(() => void poll(), 3000);
+    void listenToEvents((event) => {
+      setConnected(true);
+      if (event.job) updateJob(event.job);
+      if (event.clip) upsertClip(event.clip);
+      if (event.campaign) upsertCampaign(event.campaign);
+      if (event.job?.state === "completed") {
+        void api<StorageStatus>("/storage").then(setStorage).catch(() => {});
+      }
+    }).then((unsubscribe) => {
+      stop = unsubscribe;
+    });
+
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      stop?.();
+    };
+  }, [loadWorkspaceData, updateJob, upsertCampaign, upsertClip]);
+
+  async function controlJob(job: Job, action: "pause" | "resume" | "cancel") {
     try {
-      const settings = await api<Record<string, string>>("/settings");
-      const profile = settings.profile ?? "Balanced";
-      const job = await api<Job>("/jobs", { method: "POST", body: JSON.stringify({ type: "demo", profile, options: {} }) });
-      updateJob(job);
-      setScreen("Queue");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Unable to start demo");
+      updateJob(await api<Job>(`/jobs/${job.id}/${action}`, { method: "POST" }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Job action failed");
     }
   }
 
-  async function control(job: Job, action: "pause" | "resume" | "cancel") {
-    try { updateJob(await api<Job>(`/jobs/${job.id}/${action}`, { method: "POST" })); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "Request failed"); }
+  async function pauseAll() {
+    try {
+      setJobs(await api<Job[]>("/jobs/pause-all", { method: "POST" }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Pause failed");
+    }
   }
 
+  async function resumeAll() {
+    try {
+      setJobs(await api<Job[]>("/jobs/resume-all", { method: "POST" }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Resume failed");
+    }
+  }
+
+  async function refreshCampaigns() {
+    const nextCampaigns = await api<Campaign[]>("/campaigns");
+    setCampaigns(nextCampaigns);
+    setClips(nextCampaigns.flatMap((c) => c.clips ?? []));
+    setStorage(await api<StorageStatus>("/storage"));
+  }
+
+  async function clearHistory() {
+    try {
+      const result = await api<{ cleared: number; jobs: Job[] }>("/jobs/history", {
+        method: "DELETE",
+      });
+      setJobs(result.jobs);
+      await refreshCampaigns();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Clear failed");
+    }
+  }
+
+  async function deleteJob(jobId: string) {
+    try {
+      await api(`/jobs/${jobId}`, { method: "DELETE" });
+      removeJob(jobId);
+      await refreshCampaigns();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Clear failed");
+    }
+  }
+
+  async function saveCookies(browser: string) {
+    setCookiesBrowser(browser);
+    try {
+      await api("/settings", {
+        method: "PUT",
+        body: JSON.stringify({ cookies_browser: browser }),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save browser cookie preference");
+    }
+  }
+
+  const activeJobsCount = jobs.filter(
+    (job) => !["completed", "cancelled", "failed"].includes(job.state),
+  ).length;
+
+  const usedPct =
+    storage && storage.total_bytes > 0
+      ? Math.min(100, Math.max(2, Math.round((storage.workspace_used_bytes / storage.total_bytes) * 100)))
+      : 4;
+
+  const titles: Record<Screen, string> = {
+    studio: "Clipper Studio",
+    queue: "Background Queue",
+    models: "Models & Disk",
+  };
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand-mark">CF</div>
-        <div className="brand-copy"><strong>ClipFinder</strong><span>OFFLINE STUDIO</span></div>
-        <div className="nav-label">WORKSPACE</div>
-        <nav>{navItems.map((item) => <button key={item.name} className={`nav-item ${screen === item.name ? "active" : ""}`} onClick={() => setScreen(item.name)}><span className="nav-icon">{item.icon}</span>{item.name}{item.name === "Queue" && jobs.some((job) => !["completed", "cancelled", "failed"].includes(job.state)) && <i className="nav-dot" />}</button>)}</nav>
-        <div className="sidebar-bottom"><span className={`connection-dot ${connected ? "online" : ""}`} />{connected ? "Local engine ready" : "Connecting to engine"}<small>Everything stays on this device</small></div>
+    <div className="studio-shell">
+      <aside className="rail" aria-label="Primary navigation">
+        <div className="brand">
+          <div className="brand-mark">CF</div>
+          <div>
+            <span className="brand-name">ClipFinder</span>
+            <span className="brand-sub">Localhost Shorts Studio</span>
+          </div>
+        </div>
+
+        <nav className="nav-list" aria-label="Workspace views">
+          <button
+            type="button"
+            className="nav-btn"
+            aria-current={screen === "studio" ? "page" : undefined}
+            onClick={() => setScreen("studio")}
+          >
+            <StudioIcon />
+            Clipper Studio
+          </button>
+          <button
+            type="button"
+            className="nav-btn"
+            aria-current={screen === "queue" ? "page" : undefined}
+            onClick={() => setScreen("queue")}
+          >
+            <QueueIcon />
+            Background Queue
+            {activeJobsCount > 0 && <span className="nav-count">{activeJobsCount}</span>}
+          </button>
+          <button
+            type="button"
+            className="nav-btn"
+            aria-current={screen === "models" ? "page" : undefined}
+            onClick={() => setScreen("models")}
+          >
+            <ModelsIcon />
+            Models &amp; Disk
+          </button>
+        </nav>
+
+        <div className="rail-disk" aria-label="Disk and hardware status">
+          <div className="disk-row tabular">
+            <span>Clips workspace</span>
+            <strong>{storage ? formatSize(storage.workspace_used_bytes) : "—"}</strong>
+          </div>
+          <div className="disk-row tabular">
+            <span>Available disk</span>
+            <strong>{storage ? `${formatSize(storage.free_bytes)} free` : "—"}</strong>
+          </div>
+          <div
+            className="meter-track"
+            role="progressbar"
+            aria-label="Workspace disk footprint"
+            aria-valuenow={usedPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div className="meter-fill" style={{ width: `${usedPct}%` }} />
+          </div>
+          <div className="cpu-status">
+            <span className={`dot-status ${connected ? "online" : ""}`} aria-hidden="true" />
+            <span>
+              {connected
+                ? toolchain?.gpu_detected
+                  ? "Local Engine Ready (GPU + CPU)"
+                  : "CPU-Only Ready (INT8 + FFmpeg)"
+                : "Connecting to localhost API…"}
+            </span>
+          </div>
+        </div>
       </aside>
-      <main className="main-area">
-        <header className="topbar"><div><span className="crumb">CLIPFINDER</span><span className="slash">/</span><span>{screen}</span></div><div className="local-badge"><span /> LOCAL ONLY</div></header>
-        <section className="content">
-          {error && <div className="error-banner">{error}</div>}
-          {screen === "Library" && <Library onStart={startDemo} connected={connected} />}
-          {screen === "Queue" && <Queue jobs={jobs} onStart={startDemo} onControl={control} />}
-          {screen === "Settings" && <Settings />}
-        </section>
+
+      <main className="workspace">
+        <header className="topbar">
+          <div className="topbar-title">
+            <h1>{titles[screen]}</h1>
+            <span className="badge badge-lime">9:16 Shorts Locked</span>
+          </div>
+          <div className="topbar-telemetry tabular">
+            <span>
+              Auto-clean temp audio: <strong>ON</strong>
+            </span>
+            <span>
+              Audio-first slicing: <strong>~200–400 MB / stream</strong>
+            </span>
+          </div>
+        </header>
+
+        {error && (
+          <div className="error-strip" role="alert">
+            <span>{error}</span>
+            <button type="button" className="btn-secondary" onClick={() => setError("")}>
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {screen === "studio" && (
+          <StudioView
+            campaigns={campaigns}
+            clips={clips}
+            selectedClipId={selectedClipId}
+            modelsByProvider={modelsByProvider}
+            onSelectClip={setSelectedClipId}
+            onCampaignStarted={(campaign) => {
+              upsertCampaign(campaign);
+              setScreen("queue");
+            }}
+            onClipUpdated={(clip) => upsertClip(clip)}
+            onCampaignDeleted={(campaignId) => {
+              setCampaigns(campaigns.filter((c) => c.id !== campaignId));
+              setClips(clips.filter((c) => c.campaign_id !== campaignId));
+              void api<StorageStatus>("/storage").then(setStorage).catch(() => {});
+            }}
+            onError={setError}
+          />
+        )}
+
+        {screen === "queue" && (
+          <QueueView
+            jobs={jobs}
+            onControl={(j, a) => void controlJob(j, a)}
+            onPauseAll={() => void pauseAll()}
+            onResumeAll={() => void resumeAll()}
+            onClearHistory={() => void clearHistory()}
+            onDeleteJob={(id) => void deleteJob(id)}
+          />
+        )}
+
+        {screen === "models" && (
+          <ModelsDiskView
+            providers={providers}
+            modelsByProvider={modelsByProvider}
+            toolchain={toolchain}
+            storage={storage}
+            cookiesBrowser={cookiesBrowser}
+            onRefreshAll={loadWorkspaceData}
+            onSaveCookies={saveCookies}
+            onError={setError}
+          />
+        )}
       </main>
     </div>
   );
-}
-
-function Library({ onStart, connected }: { onStart: () => void; connected: boolean }) {
-  return <>
-    <div className="page-heading"><div><div className="eyebrow">YOUR VIDEO WORKSPACE</div><h1>Library</h1><p>Find the moments worth keeping.</p></div><button className="primary-button" onClick={onStart} disabled={!connected}><span>＋</span> Run demo job</button></div>
-    <div className="welcome-card"><div className="welcome-art"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="play-tile">▶</div><div className="spark spark-a">✳</div><div className="spark spark-b">✦</div></div><div className="welcome-copy"><div className="eyebrow">A QUIETER WAY TO FIND A MOMENT</div><h2>Your footage, searchable.</h2><p>ClipFinder listens to and understands long recordings on your device. Bring a video into your library to start finding the exact moments you remember.</p><button className="secondary-button" onClick={onStart} disabled={!connected}>Try the demo queue <span>↗</span></button></div><div className="welcome-index">01 <span>/</span> 03</div></div>
-    <div className="section-row"><div><h3>Getting started</h3><p>Three small steps to your first clip</p></div><span className="muted">FOUNDATION SETUP</span></div>
-    <div className="steps"><Step number="01" title="Choose a video" text="Your original file always stays where it is." state="ready"/><Step number="02" title="Build its index" text="ClipFinder listens through it once." state="later"/><Step number="03" title="Ask for a moment" text="Describe what you remember." state="later"/></div>
-  </>;
-}
-
-function Step({ number, title, text, state }: { number: string; title: string; text: string; state: string }) {
-  return <div className="step-card"><div className={`step-number ${state}`}>{state === "ready" ? "✓" : number}</div><div><strong>{title}</strong><p>{text}</p></div><span className={`step-state ${state}`}>{state === "ready" ? "READY" : "COMING LATER"}</span></div>;
-}
-
-function Queue({ jobs, onStart, onControl }: { jobs: Job[]; onStart: () => void; onControl: (job: Job, action: "pause" | "resume" | "cancel") => void }) {
-  return <>
-    <div className="page-heading"><div><div className="eyebrow">PROCESSING ACTIVITY</div><h1>Queue</h1><p>Jobs run one at a time and can resume after a restart.</p></div><button className="primary-button" onClick={onStart}><span>＋</span> Start demo job</button></div>
-    <div className="queue-summary"><div><span className="summary-label">TOTAL JOBS</span><strong>{jobs.length.toString().padStart(2, "0")}</strong></div><div><span className="summary-label">ACTIVE</span><strong>{jobs.filter((job) => !["completed", "cancelled", "failed"].includes(job.state)).length.toString().padStart(2, "0")}</strong></div><div className="queue-note"><span className="summary-icon">◷</span><span>Progress is saved as each stage completes.</span></div></div>
-    <div className="jobs-list">{jobs.length === 0 ? <div className="empty-state"><div className="empty-icon">◷</div><strong>Nothing in the queue yet</strong><p>Start a demo job to see live progress and checkpoint recovery.</p></div> : jobs.map((job) => <JobCard key={job.id} job={job} onControl={onControl} />)}</div>
-  </>;
-}
-
-function JobCard({ job, onControl }: { job: Job; onControl: (job: Job, action: "pause" | "resume" | "cancel") => void }) {
-  const pct = Math.round(job.progress * 100);
-  const terminal = ["completed", "cancelled", "failed"].includes(job.state);
-  return <article className="job-card"><div className="job-top"><div className="job-glyph">{terminal ? "✓" : "◷"}</div><div className="job-title"><strong>Foundation demo</strong><span>{job.profile} profile · {job.id.slice(0, 8)}</span></div><span className={`status-pill ${job.state}`}>{job.state.replaceAll("_", " ")}</span></div><div className="progress-row"><div className="progress-track"><i style={{ width: `${pct}%` }} /></div><span>{pct}%</span></div><div className="job-foot"><span>CHECKPOINT SAVED · {job.updated_at ? new Date(job.updated_at).toLocaleTimeString() : "—"}</span><div>{job.state === "paused" || job.state === "interrupted" || job.state === "waiting_for_disk" ? <button onClick={() => onControl(job, "resume")}>Resume</button> : !terminal && <button onClick={() => onControl(job, "pause")}>Pause</button>}{!terminal && <button className="quiet-danger" onClick={() => onControl(job, "cancel")}>Cancel</button>}</div></div>{job.error && <div className="job-error">{job.error}</div>}</article>;
-}
-
-function Settings() {
-  const [workspace, setWorkspace] = useState("Loading…");
-  const [freeBytes, setFreeBytes] = useState<number | null>(null);
-  const [profile, setProfile] = useState("Balanced");
-  const [saved, setSaved] = useState(true);
-  useEffect(() => {
-    void api<{ workspace: string; free_bytes: number }>("/storage").then((storage) => { setWorkspace(storage.workspace); setFreeBytes(storage.free_bytes); }).catch(() => setWorkspace("Sidecar unavailable"));
-    void api<Record<string, string>>("/settings").then((settings) => { if (settings.profile) setProfile(settings.profile); });
-  }, []);
-  async function saveProfile(next: string) {
-    setProfile(next);
-    setSaved(false);
-    try { await api("/settings", { method: "PUT", body: JSON.stringify({ profile: next }) }); setSaved(true); }
-    catch { setSaved(false); }
-  }
-  return <><div className="page-heading"><div><div className="eyebrow">PREFERENCES & STORAGE</div><h1>Settings</h1><p>Your workspace and local processing environment.</p></div></div><div className="settings-grid"><div className="settings-card"><div className="card-kicker">STORAGE</div><h3>Workspace folder</h3><p>Temporary working files and local indexes live here.</p><div className="path-box">{workspace}</div><div className="storage-footer"><span>Available space</span><strong>{freeBytes === null ? "—" : `${(freeBytes / 1024 ** 3).toFixed(1)} GB`}</strong></div></div><div className="settings-card"><div className="card-kicker">PRIVACY</div><h3>Local-only mode</h3><p>Files and processing stay on this device.</p><div className="setting-toggle-row"><span><i className="connection-dot online"/> Network access</span><strong>OFF</strong></div></div><div className="settings-card"><div className="card-kicker">PROCESSING</div><h3>Default profile</h3><p>Profiles adjust speed and search detail.</p><select value={profile} onChange={(event) => void saveProfile(event.target.value)}><option>Efficiency</option><option>Balanced</option><option>Quality</option></select><small className="setting-hint">{saved ? "Saved locally · all profiles share the same models." : "Saving locally…"}</small></div><div className="settings-card version-card"><div className="brand-mark small">CF</div><div><h3>ClipFinder Offline</h3><p>Foundation preview · v0.1.0</p></div><span className="local-badge"><span/> LOCAL</span></div></div></>;
 }

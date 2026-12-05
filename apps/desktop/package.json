@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "typecheck": "tsc -b --pretty",
-    "test": "vitest run",
+    "test": "vitest run --pool=vmThreads",
     "tauri": "tauri"
   },
   "dependencies": {

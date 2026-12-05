@@ -3,7 +3,6 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-
 DEFAULT_MIN_FREE_BYTES = 512 * 1024 * 1024
 
 

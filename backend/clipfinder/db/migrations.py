@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import sqlite3
 
-
 MIGRATIONS: dict[int, tuple[str, ...]] = {
     1: (
         "CREATE TABLE videos (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, fingerprint TEXT, duration REAL, codec_info TEXT, indexed_status TEXT NOT NULL DEFAULT 'new', visually_indexed_status TEXT NOT NULL DEFAULT 'new', local_only INTEGER NOT NULL DEFAULT 1)",
@@ -27,6 +26,54 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "CREATE TRIGGER visual_descriptions_ai AFTER INSERT ON visual_descriptions BEGIN INSERT INTO visual_fts(rowid,description) VALUES (new.rowid,new.description); END",
         "CREATE TRIGGER visual_descriptions_ad AFTER DELETE ON visual_descriptions BEGIN INSERT INTO visual_fts(visual_fts,rowid,description) VALUES ('delete',old.rowid,old.description); END",
         "CREATE TRIGGER visual_descriptions_au AFTER UPDATE ON visual_descriptions BEGIN INSERT INTO visual_fts(visual_fts,rowid,description) VALUES ('delete',old.rowid,old.description); INSERT INTO visual_fts(rowid,description) VALUES (new.rowid,new.description); END",
+    ),
+    2: (
+        """CREATE TABLE campaigns (
+            id TEXT PRIMARY KEY,
+            url TEXT NOT NULL,
+            source_platform TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            duration REAL NOT NULL DEFAULT 0,
+            prompt TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            clip_duration_preset TEXT NOT NULL DEFAULT 'standard_30_60',
+            default_layout TEXT NOT NULL DEFAULT 'auto',
+            default_caption_style TEXT NOT NULL DEFAULT 'hormozi_pop',
+            estimated_bytes INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'queued',
+            created_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE clips (
+            id TEXT PRIMARY KEY,
+            campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+            job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            start REAL NOT NULL,
+            end REAL NOT NULL,
+            hook_score REAL NOT NULL DEFAULT 0,
+            reason TEXT NOT NULL DEFAULT '',
+            transcript_text TEXT NOT NULL DEFAULT '',
+            word_timings_json TEXT NOT NULL DEFAULT '[]',
+            detected_layout TEXT NOT NULL DEFAULT 'cinema_blur',
+            active_layout TEXT NOT NULL DEFAULT 'cinema_blur',
+            crop_boxes_json TEXT NOT NULL DEFAULT '{}',
+            caption_style TEXT NOT NULL DEFAULT 'hormozi_pop',
+            caption_chunk_size INTEGER NOT NULL DEFAULT 2,
+            source_slice_path TEXT,
+            raw_vertical_path TEXT,
+            edited_vertical_path TEXT,
+            status TEXT NOT NULL DEFAULT 'queued',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE provider_credentials (
+            provider TEXT PRIMARY KEY,
+            api_key TEXT NOT NULL DEFAULT '',
+            base_url TEXT,
+            updated_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX clips_campaign_score ON clips(campaign_id, hook_score DESC)",
     ),
 }
 

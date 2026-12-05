@@ -9,7 +9,6 @@ from pathlib import Path
 from clipfinder.db.database import connect
 from clipfinder.jobs.queue import JobQueue
 
-
 database = Path(sys.argv[1])
 db = connect(database)
 worker = JobQueue(db, queue.Queue(), stage_delay=0.5)

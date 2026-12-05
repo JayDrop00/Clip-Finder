@@ -12,3 +12,16 @@ apps/desktop/src-tauri/target/
 *.db-shm
 *.db-wal
 *.tsbuildinfo
+
+# agents
+/.claude/
+/.codex/
+/.gemini/
+/.opencode/
+/.agents/
+/.agent/
+/.superpowers/
+
+# deps / build artifacts
+/node_modules/
+*.egg-info/
